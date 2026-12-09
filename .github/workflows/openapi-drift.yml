@@ -1,3 +1,24 @@
+# =============================================================================
+# OpenAPI contract drift
+# =============================================================================
+# Garante que o contrato OpenAPI versionado em api-spec/ continue sendo a
+# fotografia fiel da API implementada. O contrato canônico é o JSON exposto em
+# /v3/api-docs pelos dois serviços; o CI sobe ambos, regenera o YAML com
+# scripts/export-openapi.sh e falha se o `git diff` acusar divergência.
+#
+# Destaques de engenharia:
+#   - Contrato como código: api-spec/ é fonte de verdade e não pode envelhecer
+#     silenciosamente enquanto o código evolui.
+#   - PostgreSQL efêmero como service container, espelhando o esquema usado em
+#     desenvolvimento e produção.
+#   - Espera ativa pelos serviços (polling em /v3/api-docs) em vez de `sleep`
+#     fixo, que é frágil e lento.
+#   - Logs dos serviços despejados em falha, para diagnóstico sem rerun.
+#   - Segredo JWT descartável: o boot exige SECURITY_JWT_SECRET (issue #11),
+#     então o CI injeta um valor válido apenas para este job — nunca um segredo
+#     real, que ficaria exposto no repositório.
+# =============================================================================
+
 name: OpenAPI contract drift
 
 on:
@@ -13,9 +34,10 @@ jobs:
     name: Check api-spec vs /v3/api-docs
     runs-on: ubuntu-latest
     env:
-      # CI-only throwaway value: SECURITY_JWT_SECRET has no default (issue #11),
-      # so the services refuse to boot without it.
+      # Valor descartável só para o CI: SECURITY_JWT_SECRET não tem default
+      # (issue #11), então os serviços se recusam a subir sem ele.
       SECURITY_JWT_SECRET: ci-only-openapi-drift-not-a-real-secret
+    # Banco efêmero do próprio job; some junto com o runner.
     services:
       postgres:
         image: postgres:17-alpine
@@ -25,6 +47,8 @@ jobs:
           POSTGRES_PASSWORD: pix_local_dev
         ports:
           - 5432:5432
+        # Healthcheck evita que os serviços subam antes do banco aceitar
+        # conexões.
         options: >-
           --health-cmd pg_isready
           --health-interval 5s
@@ -40,9 +64,12 @@ jobs:
           distribution: temurin
           java-version: '25'
 
+      # PyYAML converte o JSON de /v3/api-docs no YAML versionado.
       - name: Install PyYAML (export script)
         run: python3 -m pip install --user PyYAML
 
+      # Sobe o mock primeiro (o transaction-service depende dele) e espera o
+      # springdoc publicar um contrato válido.
       - name: Start external-partner-mock (:8081)
         working-directory: external-partner-mock
         run: |
@@ -53,6 +80,7 @@ jobs:
           done
           curl -fs http://localhost:8081/v3/api-docs | grep -q '"openapi"'
 
+      # Sobe o serviço principal e aguarda o mesmo sinal de prontidão.
       - name: Start transaction-service (:8080)
         working-directory: transaction-service
         run: |
@@ -63,9 +91,12 @@ jobs:
           done
           curl -fs http://localhost:8080/v3/api-docs | grep -q '"openapi"'
 
+      # Usa o mesmo script do ambiente local -> regeneração determinística,
+      # comparável byte a byte com o que está versionado.
       - name: Regenerate contract from running services
         run: ./scripts/export-openapi.sh
 
+      # Em falha, mostra os logs dos serviços para explicar o drift.
       - name: Dump service logs (on failure)
         if: failure()
         run: |
@@ -74,6 +105,8 @@ jobs:
           echo '===== /tmp/mock.log (external-partner-mock) ====='
           tail -100 /tmp/mock.log || true
 
+      # O diff em api-spec/ é a prova do drift: falha com instrução objetiva
+      # de correção no log do job.
       - name: Fail on drift
         run: |
           if ! git diff --exit-code -- api-spec/; then
