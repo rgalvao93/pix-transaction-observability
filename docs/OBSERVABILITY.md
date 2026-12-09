@@ -36,7 +36,7 @@ Endpoint: `GET /actuator/prometheus` (exposto via `management.endpoints.web.expo
 | --- | --- | --- |
 | `http_server_requests_seconds` | histogram | Nativa do Spring — latência por endpoint |
 | `transaction_processing_duration_seconds` | histogram (percentile histogram habilitado) | Tempo total de processamento de uma transação, tags `type`/`status` |
-| `transaction_total` | counter | Total de transações, com tags `type` e `status` |
+| `transaction_total` | counter | Total de transações, com tags `type` e `status`; reenvios idempotentes usam `status="REPLAY"` |
 | `external_partner_calls_failed_total` | counter | Falhas de comunicação com o parceiro externo (após esgotar os retries), tag `operation` |
 | `external_partner_call_duration_seconds` | histogram (percentile histogram habilitado) | Latência de cada tentativa de chamada ao parceiro, tags `operation`/`outcome` |
 
@@ -106,7 +106,7 @@ Tracing distribuído com **OpenTelemetry → Grafana Tempo** (Fase 6). Racional 
 
 - Sampling **100%** (`management.tracing.sampling.probability=1.0`); apps exportam OTLP **direto** para o Tempo (`localhost:4318`, env `OTLP_TRACES_ENDPOINT`); métricas seguem no Prometheus (push OTLP de métricas desabilitado).
 - Logs JSON carregam `traceId`/`spanId` automaticamente (MDC).
-- Spans: HTTP server (mock) e HTTP client (transaction-service, via `RestClient.Builder` auto-configurado + `RestClientCustomizer` de timeouts), mais o span de negócio `transaction-process` com tags `transaction.id`/`transaction.type`/`transaction.status`.
+- Spans: HTTP server (mock) e HTTP client (transaction-service, via `RestClient.Builder` auto-configurado + `RestClientCustomizer` de timeouts), mais um span de negócio `transaction-process` por requisição com tags `transaction.id`/`transaction.type`/`transaction.status`; replays também recebem `transaction.replay=true`.
 - Backend: Tempo no `docker-compose.yml` (query em `http://localhost:3200`; OTLP 4317/4318); datasource **Tempo** provisionado no Grafana (`uid: tempo`).
 - Dashboard "Pix — Tracing & Latência por operação" (`pix-traces.json`): p50/p95/p99 por operação (`verify-balance` × `transfer`; `CASH_IN` × `CASH_OUT`) + guia para abrir os traces no Explore → Tempo. A listagem de traces em painel de dashboard não é suportada por esta combinação (Grafana 11.4 + Tempo 2.10) — use o Explore.
 

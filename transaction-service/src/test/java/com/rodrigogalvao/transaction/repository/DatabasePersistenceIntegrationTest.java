@@ -8,6 +8,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -80,5 +83,50 @@ class DatabasePersistenceIntegrationTest {
         } finally {
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    void atomicallyReservesTransactionIdOnlyOnceAcrossConcurrentRequests() throws Exception {
+        String transactionId = "txn-concurrent-" + UUID.randomUUID();
+        int requestCount = 8;
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(requestCount);
+        try {
+            List<Future<Boolean>> reservations = new ArrayList<>();
+            for (int i = 0; i < requestCount; i++) {
+                reservations.add(executor.submit(() -> {
+                    start.await();
+                    return transactionRepository.reserve(transactionId, TransactionType.CASH_IN, "acc-db",
+                            new BigDecimal("25.00"));
+                }));
+            }
+            start.countDown();
+
+            assertThat(reservations.stream().filter(future -> {
+                try {
+                    return future.get();
+                } catch (Exception ex) {
+                    throw new RuntimeException(ex);
+                }
+            }).count()).isEqualTo(1);
+            assertThat(transactionRepository.findByTransactionId(transactionId))
+                    .hasValueSatisfying(saved -> assertThat(saved.getStatus()).isEqualTo("PENDING"));
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void expiresOldPendingReservationWithoutReprocessingIt() {
+        String transactionId = "txn-expired-" + UUID.randomUUID();
+        transactionRepository.reserve(transactionId, TransactionType.CASH_IN, "acc-db", new BigDecimal("25.00"));
+
+        assertThat(transactionRepository.expirePendingReservation(transactionId, LocalDateTime.now().plusDays(1),
+                "transação pendente expirada; reconciliação manual necessária")).isTrue();
+        assertThat(transactionRepository.findByTransactionId(transactionId))
+                .hasValueSatisfying(saved -> {
+                    assertThat(saved.getStatus()).isEqualTo("ERROR");
+                    assertThat(saved.getReason()).contains("reconciliação manual");
+                });
     }
 }

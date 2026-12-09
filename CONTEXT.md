@@ -27,6 +27,7 @@ MVP de um **serviço transacional Pix** que processa operações de **cash-in** 
 | **PROCESSED** | Transação concluída com sucesso no parceiro | status de negócio |
 | **FAILED** | Falha de negócio (saldo, limite, conta, recusa) — esperada e categorizada | status de negócio |
 | **ERROR** | Falha técnica: comunicação exaurida com o parceiro após retries | status de negócio |
+| **PENDING** | `transactionId` reservado atomicamente enquanto o processamento está em andamento | estado de processamento |
 | **Idempotência** | Reenvios do mesmo `transactionId` retornam o mesmo resultado | `transactionId` identifica a operação |
 | **Limite diário de cash-out** | Total cash-out permitido por conta por dia; reserva feita antes de transferir | acumulado por conta e dia |
 | **Retry com backoff** | Repetição de chamada de comunicação ao parceiro com backoff crescente (200ms · attempt) até `max-attempts` (3) | apenas falhas de comunicação disparam retry |

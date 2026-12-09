@@ -58,7 +58,7 @@ Authorization: Bearer <jwt>
 
 | Campo | Tipo | Obrigatório | Regra |
 |-------|------|--------------|-------|
-| `transactionId` | string | Sim | Não vazio. Reenviar o mesmo `transactionId` retorna a resposta já processada (idempotência), sem chamar o parceiro externo novamente. |
+| `transactionId` | string | Sim | Não vazio. Reenviar o mesmo `transactionId` retorna o estado reservado ou o resultado já persistido, sem chamar o parceiro externo novamente. |
 | `type` | string | Sim | `CASH_IN` ou `CASH_OUT` (enum `TransactionType`); qualquer outro valor é rejeitado com 400 |
 | `amount` | decimal | Sim | Maior que zero |
 | `accountId` | string | Sim | Não vazio |
@@ -75,10 +75,12 @@ Authorization: Bearer <jwt>
 
 | Campo | Descrição |
 |-------|-----------|
-| `status` | `PROCESSED`, `FAILED` (falha de negócio) ou `ERROR` (falha técnica) |
+| `status` | `PENDING` (em processamento), `PROCESSED`, `FAILED` (falha de negócio) ou `ERROR` (falha técnica) |
 | `reason` | Motivo da falha, quando aplicável |
 
-Motivos de `FAILED` conhecidos: `"conta não disponível"` (cash-in), `"saldo insuficiente"` (cash-out), `"limite diário excedido"` (cash-out), `"falha na transferência"` (parceiro recusou). Motivo de `ERROR`: `"falha de comunicação com o parceiro externo"`.
+Motivos de `FAILED` conhecidos: `"conta não disponível"` (cash-in), `"saldo insuficiente"` (cash-out), `"limite diário excedido"` (cash-out), `"falha na transferência"` (parceiro recusou). Motivos de `ERROR`: `"falha de comunicação com o parceiro externo"` ou `"transação pendente expirada; reconciliação manual necessária"`.
+
+O `transactionId` é reservado atomicamente no PostgreSQL antes de chamar o parceiro. Uma requisição concorrente com o mesmo identificador recebe **200 OK** com `status: "PENDING"` enquanto a primeira ainda está em andamento; reenvios após a conclusão recebem o resultado persistido. Reservas que permanecem `PENDING` por mais de `transaction.idempotency.pending-ttl` (padrão `PT5M`) são encerradas como `ERROR` com indicação de reconciliação manual, sem repetir a chamada ao parceiro. O TTL é aplicado quando chega um reenvio; a reconciliação do efeito financeiro no parceiro é manual.
 
 ### Response — 400 Bad Request
 

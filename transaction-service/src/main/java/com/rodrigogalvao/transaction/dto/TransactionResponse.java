@@ -8,9 +8,9 @@ public class TransactionResponse {
     @Schema(description = "Identificador único da transação", example = "txn-123456")
     private String transactionId;
 
-    @Schema(description = "Status de negócio da transação: PROCESSED (sucesso), FAILED (falha de negócio) ou ERROR (falha técnica)",
+    @Schema(description = "Status da transação: PENDING (em andamento), PROCESSED (sucesso), FAILED (falha de negócio) ou ERROR (falha técnica)",
             example = "PROCESSED",
-            allowableValues = {"PROCESSED", "FAILED", "ERROR"})
+            allowableValues = {"PENDING", "PROCESSED", "FAILED", "ERROR"})
     private String status;
 
     @Schema(description = "Motivo da falha, quando aplicável (saldo insuficiente, limite diário excedido, falha de comunicação com o parceiro externo, ...)",
