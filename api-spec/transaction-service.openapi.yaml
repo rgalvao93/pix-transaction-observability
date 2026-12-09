@@ -12,7 +12,7 @@ paths:
       tags:
       - transaction-controller
       summary: Cria e processa uma transação Pix (cash-in ou cash-out)
-      description: Valida o payload, reserva atomicamente o transactionId e orquestra o parceiro externo. Requisições concorrentes recebem o estado atual; resposta sempre HTTP 200 com o status (PENDING/PROCESSED/FAILED/ERROR) no corpo.
+      description: Valida o payload, aplica idempotência por transactionId e orquestra o parceiro externo. Resposta sempre HTTP 200 com o status da transação (PENDING/PROCESSED/FAILED/ERROR) no corpo.
       operationId: createTransaction
       requestBody:
         content:
