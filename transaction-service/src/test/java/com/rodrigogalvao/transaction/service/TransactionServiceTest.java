@@ -38,11 +38,17 @@ class TransactionServiceTest {
     private DailyLimitTracker dailyLimitTracker;
 
     private TransactionService transactionService;
+    private SimpleMeterRegistry meterRegistry;
 
     @BeforeEach
     void setUp() {
+        meterRegistry = new SimpleMeterRegistry();
         transactionService = new TransactionService(partnerClient, transactionRepository, dailyLimitTracker,
-                new SimpleMeterRegistry(), new SimpleTracer());
+                meterRegistry, new SimpleTracer());
+        lenient().when(transactionRepository.reserve(anyString(), any(TransactionType.class), anyString(),
+                any(BigDecimal.class))).thenReturn(true);
+        lenient().when(transactionRepository.completeReservation(anyString(), any(TransactionResponse.class)))
+                .thenReturn(true);
     }
 
     private TransactionRequest request(TransactionType type, BigDecimal amount) {
@@ -56,7 +62,6 @@ class TransactionServiceTest {
 
     @Test
     void cashInSucceedsWhenPartnerAcceptsTransfer() {
-        when(transactionRepository.findByTransactionId("txn-1")).thenReturn(Optional.empty());
         when(partnerClient.verifyBalance("acc-1"))
                 .thenReturn(new ExternalPartnerClient.VerifyBalanceResult("acc-1", BigDecimal.ZERO, true));
         when(partnerClient.transfer(eq("acc-1"), eq(BigDecimal.valueOf(100)), eq(TransactionType.CASH_IN)))
@@ -65,13 +70,11 @@ class TransactionServiceTest {
         TransactionResponse response = transactionService.process(request(TransactionType.CASH_IN, BigDecimal.valueOf(100)));
 
         assertThat(response.getStatus()).isEqualTo(TransactionStatus.PROCESSED.name());
-        verify(transactionRepository).save(eq("txn-1"), eq(TransactionType.CASH_IN), eq("acc-1"),
-                eq(BigDecimal.valueOf(100)), any());
+        verify(transactionRepository).completeReservation(eq("txn-1"), any());
     }
 
     @Test
     void cashInFailsWhenAccountNotAvailable() {
-        when(transactionRepository.findByTransactionId("txn-1")).thenReturn(Optional.empty());
         when(partnerClient.verifyBalance("acc-1"))
                 .thenReturn(new ExternalPartnerClient.VerifyBalanceResult("acc-1", BigDecimal.ZERO, false));
 
@@ -84,7 +87,6 @@ class TransactionServiceTest {
 
     @Test
     void cashInFailsWhenPartnerDeclinesTransfer() {
-        when(transactionRepository.findByTransactionId("txn-1")).thenReturn(Optional.empty());
         when(partnerClient.verifyBalance("acc-1"))
                 .thenReturn(new ExternalPartnerClient.VerifyBalanceResult("acc-1", BigDecimal.ZERO, true));
         when(partnerClient.transfer(eq("acc-1"), eq(BigDecimal.valueOf(100)), eq(TransactionType.CASH_IN)))
@@ -94,13 +96,11 @@ class TransactionServiceTest {
 
         assertThat(response.getStatus()).isEqualTo(TransactionStatus.FAILED.name());
         assertThat(response.getReason()).isEqualTo("falha na transferência");
-        verify(transactionRepository).save(eq("txn-1"), eq(TransactionType.CASH_IN), eq("acc-1"),
-                eq(BigDecimal.valueOf(100)), any());
+        verify(transactionRepository).completeReservation(eq("txn-1"), any());
     }
 
     @Test
     void cashOutSucceedsWhenBalanceAndLimitAreOk() {
-        when(transactionRepository.findByTransactionId("txn-1")).thenReturn(Optional.empty());
         when(partnerClient.verifyBalance("acc-1"))
                 .thenReturn(new ExternalPartnerClient.VerifyBalanceResult("acc-1", BigDecimal.valueOf(500), true));
         when(dailyLimitTracker.tryReserve("acc-1", BigDecimal.valueOf(100))).thenReturn(true);
@@ -114,7 +114,6 @@ class TransactionServiceTest {
 
     @Test
     void cashOutFailsWithInsufficientBalance() {
-        when(transactionRepository.findByTransactionId("txn-1")).thenReturn(Optional.empty());
         when(partnerClient.verifyBalance("acc-1"))
                 .thenReturn(new ExternalPartnerClient.VerifyBalanceResult("acc-1", BigDecimal.valueOf(50), true));
 
@@ -127,7 +126,6 @@ class TransactionServiceTest {
 
     @Test
     void cashOutFailsWhenDailyLimitExceeded() {
-        when(transactionRepository.findByTransactionId("txn-1")).thenReturn(Optional.empty());
         when(partnerClient.verifyBalance("acc-1"))
                 .thenReturn(new ExternalPartnerClient.VerifyBalanceResult("acc-1", BigDecimal.valueOf(5000), true));
         when(dailyLimitTracker.tryReserve("acc-1", BigDecimal.valueOf(100))).thenReturn(false);
@@ -141,7 +139,6 @@ class TransactionServiceTest {
 
     @Test
     void cashOutFailsWhenPartnerDeclinesTransfer() {
-        when(transactionRepository.findByTransactionId("txn-1")).thenReturn(Optional.empty());
         when(partnerClient.verifyBalance("acc-1"))
                 .thenReturn(new ExternalPartnerClient.VerifyBalanceResult("acc-1", BigDecimal.valueOf(5000), true));
         when(dailyLimitTracker.tryReserve("acc-1", BigDecimal.valueOf(100))).thenReturn(true);
@@ -152,13 +149,11 @@ class TransactionServiceTest {
 
         assertThat(response.getStatus()).isEqualTo(TransactionStatus.FAILED.name());
         assertThat(response.getReason()).isEqualTo("falha na transferência");
-        verify(transactionRepository).save(eq("txn-1"), eq(TransactionType.CASH_OUT), eq("acc-1"),
-                eq(BigDecimal.valueOf(100)), any());
+        verify(transactionRepository).completeReservation(eq("txn-1"), any());
     }
 
     @Test
     void returnsErrorWhenPartnerCommunicationFails() {
-        when(transactionRepository.findByTransactionId("txn-1")).thenReturn(Optional.empty());
         when(partnerClient.verifyBalance("acc-1")).thenThrow(new ExternalPartnerException("timeout", null));
 
         TransactionResponse response = transactionService.process(request(TransactionType.CASH_IN, BigDecimal.valueOf(100)));
@@ -169,11 +164,31 @@ class TransactionServiceTest {
     @Test
     void returnsCachedResponseForDuplicateTransactionId() {
         TransactionResponse cached = new TransactionResponse("txn-1", TransactionStatus.PROCESSED.name(), null);
+        when(transactionRepository.reserve(anyString(), any(TransactionType.class), anyString(),
+                any(BigDecimal.class))).thenReturn(false);
         when(transactionRepository.findByTransactionId("txn-1")).thenReturn(Optional.of(cached));
 
         TransactionResponse response = transactionService.process(request(TransactionType.CASH_IN, BigDecimal.valueOf(100)));
 
         assertThat(response).isSameAs(cached);
         verifyNoInteractions(partnerClient);
+        assertThat(meterRegistry.get("transaction_total")
+                .tags("type", "CASH_IN", "status", "REPLAY").counter().count()).isEqualTo(1);
+    }
+
+    @Test
+    void returnsPendingForConcurrentReservationAndRecordsReplay() {
+        TransactionResponse pending = new TransactionResponse("txn-1", TransactionStatus.PENDING.name(), null);
+        when(transactionRepository.reserve(anyString(), any(TransactionType.class), anyString(),
+                any(BigDecimal.class))).thenReturn(false);
+        when(transactionRepository.findByTransactionId("txn-1")).thenReturn(Optional.of(pending));
+
+        TransactionResponse response =
+                transactionService.process(request(TransactionType.CASH_IN, BigDecimal.valueOf(100)));
+
+        assertThat(response.getStatus()).isEqualTo(TransactionStatus.PENDING.name());
+        verifyNoInteractions(partnerClient);
+        assertThat(meterRegistry.get("transaction_total")
+                .tags("type", "CASH_IN", "status", "REPLAY").counter().count()).isEqualTo(1);
     }
 }

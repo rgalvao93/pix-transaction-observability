@@ -221,12 +221,14 @@ sequenceDiagram
     participant TS as transaction-service
     participant P as external-partner-mock
     C->>TS: POST /transactions (txn-001)
+    TS->>TS: reserva atômica transactionId (PENDING)
     TS->>P: verify-balance + transfer
+    TS->>TS: atualiza reserva para PROCESSED/FAILED/ERROR
     TS-->>C: 200 {status: PROCESSED}
     C->>TS: POST /transactions (txn-001, duplicado)
-    TS->>TS: transactionId encontrado no cache
+    TS->>TS: transactionId já reservado
     Note over TS: parceiro NÃO é re-chamado
-    TS-->>C: 200 {status: PROCESSED} (resposta cacheada)
+    TS-->>C: 200 {status: estado atual ou resultado persistido}
 ```
 
 ---
@@ -306,20 +308,21 @@ flowchart LR
 
 1. Requisição autenticada chega ao `TransactionController` (`TransactionController.java`).
 2. Payload é validado com `jakarta.validation`; inválido → `GlobalExceptionHandler` retorna **400** com lista de erros.
-3. `TransactionService.process()` verifica idempotência no `TransactionRepository`; se já processado, retorna a resposta persistida.
+3. `TransactionService.process()` tenta reservar o `transactionId` atomicamente em `transactions` como `PENDING`; uma requisição concorrente não chama o parceiro e recebe o estado atual.
 4. Conforme o `type`, executa `processCashIn` ou `processCashOut`, sempre através do `HttpExternalPartnerClient` (RestClient), que:
    - gera um novo JWT a cada chamada (`clientId = "transaction-service"`);
    - aplica timeouts de conexão/leitura configuráveis;
    - repete a chamada com **backoff crescente** (`backoff-ms × attempt`) até `max-attempts`;
    - mede a latência por operação/resultado e incrementa `external_partner_calls_failed_total` ao esgotar.
-5. Resultado (`PROCESSED`/`FAILED`/`ERROR`) é salvo no PostgreSQL, métricas `transaction_total` e `transaction_processing_duration_seconds` são emitidas, e o log estruturado de conclusão é gravado.
-6. Resposta **sempre HTTP 200** com o status de negócio no corpo, exceto 400 (validação) e 401 (autenticação).
+5. Resultado (`PROCESSED`/`FAILED`/`ERROR`) atualiza a reserva no PostgreSQL; métricas `transaction_total` e `transaction_processing_duration_seconds` e o log estruturado de conclusão são emitidos. Replays têm span e `transaction_total{status="REPLAY"}` próprios.
+6. Reserva `PENDING` vencida pelo TTL (padrão `PT5M`) é encerrada como `ERROR` no reenvio e exige reconciliação manual; o parceiro não é chamado novamente.
+7. Resposta **sempre HTTP 200** com o status no corpo, exceto 400 (validação) e 401 (autenticação).
 
 ### 6.5 Modelo de Estado
 
 | Estado | Onde vive | Fonte de verdade | Observação |
 | --- | --- | --- | --- |
-| Resultado de transação (idempotência) | PostgreSQL (`transactions`, chave `transactionId`) | `transaction-service` | Persiste entre reinícios; requisições simultâneas com o mesmo ID ainda precisam de reserva atômica |
+| Estado de transação (idempotência) | PostgreSQL (`transactions`, chave `transactionId`) | `transaction-service` | Reserva `PENDING` atômica antes do parceiro; reenvio de reserva vencida vira `ERROR` para reconciliação manual |
 | Total cash-out diário por conta | PostgreSQL (`daily_limits`, chave conta/data) | `transaction-service` | Bloqueio de linha coordena reservas; novo limite diário começa com zero |
 | Saldo das contas | PostgreSQL (`partner_accounts`) | `external-partner-mock` | O parceiro (simulado) é a fonte de verdade do saldo |
 | Pedido de transação → status | PostgreSQL (`transactions`) | `transaction-service` | Histórico básico persistido; auditoria completa ainda requer referência do parceiro e trilha de eventos |
@@ -399,14 +402,14 @@ flowchart LR
 ### ADR-004 — Operação síncrona REST (em vez de fila assíncrona)
 
 - **Contexto:** processar a transação poderia ser assíncrono (fila + worker) para desacoplar da latência do parceiro.
-- **Decisão:** manter chamada **síncrona** (`POST /transactions` bloqueante) com cache de idempotência e resposta **sempre 200** contendo o status final.
+- **Decisão:** manter chamada **síncrona** (`POST /transactions` bloqueante) com reserva atômica de idempotência e resposta **sempre 200** contendo o estado atual ou final.
 - **Consequências:** simulação simples e determinística do efeito da latência do parceiro; expõe o tempo de retry ao cliente — cada tentativa herda os timeouts (`partner.connect-timeout-ms`=1s, `partner.read-timeout-ms`=2s), 3 tentativas com backoff 200ms/400ms, configurável via `partner.retry.*`.
 
 ### ADR-005 — HTTP 200 sempre + status de negócio no corpo
 
-- **Contexto:** o resultado da transação não é erro de protocolo HTTP, é um estado de negócio (`PROCESSED`/`FAILED`/`ERROR`).
+- **Contexto:** o resultado da transação não é erro de protocolo HTTP, é um estado de negócio ou de processamento (`PENDING`/`PROCESSED`/`FAILED`/`ERROR`).
 - **Decisão:** respostas de transação retornam **200 OK** com `status`/`reason` no corpo; apenas validação (400) e autenticação (401) usam código HTTP de erro.
-- **Consequências:** cliente precisa interpretar `status`; métrica `transaction_total{status=...}` guarda a visão real de negócio (o contador de erro da API não reflete falhas de negócio, propositalmente).
+- **Consequências:** cliente precisa interpretar `status`; métrica `transaction_total{status=...}` registra estados finais e replays (`REPLAY`) (o contador de erro da API não reflete falhas de negócio, propositalmente).
 
 ### ADR-006 — Retry com backoff crescente no cliente HTTP
 
@@ -516,6 +519,7 @@ GAPs ainda sem fase dedicada (GAP-2 persistência, GAP-3 auditoria, GAP-4 IdP, G
 | **Cash-in** | Operação de crédito (depósito) em uma conta Pix. |
 | **Cash-out** | Operação de débito (saque/transferência) de uma conta Pix. |
 | **Parceiro externo** | PSP ou Banco Central escolhido como fonte de verdade do saldo; simulado por `external-partner-mock`. |
+| **PENDING** | `transactionId` reservado; transação em processamento, ainda sem resultado final. |
 | **PROCESSED** | Transação concluída com sucesso no parceiro. |
 | **FAILED** | Falha de negócio (saldo, limite, conta, recusa) — esperada e categorizada. |
 | **ERROR** | Falha técnica (comunicação esgotada com o parceiro). |

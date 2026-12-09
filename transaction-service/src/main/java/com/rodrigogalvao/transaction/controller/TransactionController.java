@@ -29,10 +29,10 @@ public class TransactionController {
     @Operation(
             summary = "Cria e processa uma transação Pix (cash-in ou cash-out)",
             description = "Valida o payload, aplica idempotência por transactionId e orquestra o parceiro externo. " +
-                    "Resposta sempre HTTP 200 com o status de negócio (PROCESSED/FAILED/ERROR) no corpo.")
+                    "Resposta sempre HTTP 200 com o status da transação (PENDING/PROCESSED/FAILED/ERROR) no corpo.")
     @ApiResponses({
             @ApiResponse(responseCode = "200",
-                    description = "Transação processada — status de negócio no corpo",
+                    description = "Estado atual ou resultado final da transação no corpo",
                     content = @Content(schema = @Schema(implementation = TransactionResponse.class))),
             @ApiResponse(responseCode = "400",
                     description = "Payload inválido (validação)",
